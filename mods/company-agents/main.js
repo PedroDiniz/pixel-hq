@@ -1569,8 +1569,10 @@ export default class Agents extends View {
     // it, it gets no row of its own, unless it's pinned.
     const nested = new Set(collapsed ? [] : list.flatMap((a) => this.tree(all, a.address).map((s) => s.t.address)));
     list = list.filter((a) => a.pinned || !nested.has(a.address));
-    // Each floor is its own office: only the agents of the shown space sit here.
-    const activeId = spaces().find((x) => x.active)?.id;
+    // Each floor is its own office: only the agents of the shown space sit here,
+    // unless the layout passes { "allSpaces": true }, which seats every agent of every space.
+    const allSpaces = props()?.allSpaces === true;
+    const activeId = allSpaces ? null : spaces().find((x) => x.active)?.id;
     const settledFloor = activeId ? (settledBySpace.get(activeId) ?? 0) : settledCount;
     if (activeId) list = list.filter((a) => a.space === activeId);
     const tabCounts = new Map();
@@ -1813,7 +1815,8 @@ export default class Agents extends View {
       if (!d.moved) {
         const clicked = list.find((x) => x.address === d.addr);
         const isLongIdle = clicked?.status === "idle" && this.waitOf(clicked.address, clicked.status, now) >= IDLE_SNOOZE;
-        if (isLongIdle) this.nudge(clicked, cx);
+        if (allSpaces && clicked && clicked.space !== focused()?.space) run("agent.focus", { terminal: clicked.address });
+        else if (isLongIdle) this.nudge(clicked, cx);
         else run("pane.focus", { pane: d.pane });
       } else { this.gridDrop?.(d.addr); localStorage.setItem("petpos", JSON.stringify(this.petpos)); }
       cx.notify();
@@ -2166,7 +2169,7 @@ export default class Agents extends View {
             .children(frame("#45475a", "#181825"))
             .child(h_flex().size_full().px(10).gap(8).items_center().justify_between()
               .child(h_flex().min_w(0).gap(7).items_center().child(corgi)
-                .child(div().min_w(0).truncate().font_family(mono).font_bold().text_size(10).text_color("#89b4fa").child("ENGINEERING FLOOR")))
+                .child(div().min_w(0).truncate().font_family(mono).font_bold().text_size(10).text_color("#89b4fa").child(allSpaces ? `ALL SPACES · ${list.length}` : "ENGINEERING FLOOR")))
               .child(h_flex().gap(10).items_center().flex_none()
                 .when(blockedAll.length > 0, (el) => el.child(div().id("ag-needs-you").relative().w(14).h(14).flex_none().cursor_pointer()
                   .tooltip(`${blockedAll.length} ${blockedAll.length === 1 ? "agent needs" : "agents need"} you · open the list`)
