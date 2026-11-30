@@ -18,7 +18,7 @@ on:
           - minor
           - major
       changelog_source:
-        description: "Changelog source"
+        description: "Changelog source: gemini (AI summarized), github (raw auto-gen), manual (custom notes)"
         required: true
         default: "gemini"
         type: choice
@@ -67,4 +67,4 @@ jobs:
           IS_URGENT: ${{ inputs.urgent }}
           IS_DRAFT: ${{ inputs.draft }}
         run: |
-          python3 scripts/draft-release.py --manual
+          python3 scripts/draft-release.py
