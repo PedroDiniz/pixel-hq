@@ -209,8 +209,90 @@ def format_published_release(repo, tag, api_key):
     print(f"Updated release notes for {tag}: {rel.get('html_url', '')}")
 
 
+def bump_tag(latest_tag, bump_type="patch"):
+    match = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", latest_tag)
+    if not match:
+        raise ValueError(f"Invalid latest tag format: {latest_tag}")
+    major, minor, patch = map(int, match.groups())
+    if bump_type == "major":
+        return f"v{major + 1}.0.0"
+    if bump_type == "minor":
+        return f"v{major}.{minor + 1}.0"
+    return f"v{major}.{minor}.{patch + 1}"
+
+
+def get_latest_tag(repo):
+    try:
+        tags = github(f"repos/{repo}/tags?per_page=100")
+        semver_tags = [t["name"] for t in tags if re.fullmatch(r"v\d+\.\d+\.\d+", t.get("name", ""))]
+        if semver_tags:
+            def semver_key(t):
+                m = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", t)
+                return tuple(map(int, m.groups())) if m else (0, 0, 0)
+            semver_tags.sort(key=semver_key)
+            return semver_tags[-1]
+    except Exception:
+        pass
+    return "v0.0.0"
+
+
+def resolve_tag(repo, tag_input, bump_type="patch"):
+    tag = (tag_input or "").strip()
+    if tag:
+        if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+            raise ValueError(f"Tag must follow semantic versioning vX.Y.Z, got: {tag}")
+        return tag
+    latest = get_latest_tag(repo)
+    return bump_tag(latest, bump_type or "patch")
+
+
+def generate_changelog(repo, tag, strategy, custom_notes, api_key):
+    if strategy == "manual":
+        return (custom_notes or "").strip()
+    releases = f"repos/{repo}/releases"
+    generated = github(f"{releases}/generate-notes", {"tag_name": tag})
+    raw_notes = generated.get("body", "")
+    if strategy == "github":
+        return raw_notes
+    metadata = github(f"repos/{repo}") if api_key else {}
+    key = api_key if metadata.get("private") is False else ""
+    return release_notes(raw_notes, repo, key)
+
+
+def manual_release(repo, tag_input, bump_type, strategy, custom_notes, urgent, draft, api_key):
+    tag = resolve_tag(repo, tag_input, bump_type)
+    releases = f"repos/{repo}/releases"
+    if release_exists(releases, tag):
+        raise ValueError(f"Release {tag} already exists!")
+    body = generate_changelog(repo, tag, strategy, custom_notes, api_key)
+    if urgent and not body.startswith("[urgent]"):
+        body = f"[urgent]\n\n{body}" if body else "[urgent]"
+    payload = {
+        "tag_name": tag,
+        "target_commitish": "main",
+        "name": tag,
+        "body": body,
+        "draft": bool(draft),
+        "prerelease": False,
+    }
+    result = github(releases, payload)
+    print(f"Successfully created release {tag} (draft={draft}): {result.get('html_url', '')}")
+    return result
+
+
 if __name__ == "__main__":
-    if "--published" in sys.argv:
+    if "--manual" in sys.argv:
+        manual_release(
+            repo=os.environ["GITHUB_REPOSITORY"],
+            tag_input=os.environ.get("RELEASE_TAG_INPUT", ""),
+            bump_type=os.environ.get("BUMP_TYPE", "patch"),
+            strategy=os.environ.get("CHANGELOG_SOURCE", "gemini"),
+            custom_notes=os.environ.get("CUSTOM_NOTES", ""),
+            urgent=os.environ.get("IS_URGENT", "").lower() in ("true", "1", "yes"),
+            draft=os.environ.get("IS_DRAFT", "").lower() in ("true", "1", "yes"),
+            api_key=os.environ.get("GEMINI_API_KEY"),
+        )
+    elif "--published" in sys.argv:
         format_published_release(os.environ["GITHUB_REPOSITORY"], os.environ["RELEASE_TAG"], os.environ.get("GEMINI_API_KEY"))
     else:
         draft_release(os.environ["GITHUB_REPOSITORY"], os.environ["RELEASE_TAG"], os.environ.get("GEMINI_API_KEY"))

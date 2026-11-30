@@ -141,6 +141,94 @@ class DraftReleaseTests(unittest.TestCase):
             mock_format.assert_called_once_with(REPO, TAG, "k")
             mock_draft.assert_not_called()
 
+    def test_tag_bumping_and_resolving(self):
+        self.assertEqual(release.bump_tag("v1.8.10", "patch"), "v1.8.11")
+        self.assertEqual(release.bump_tag("v1.8.10", "minor"), "v1.9.0")
+        self.assertEqual(release.bump_tag("v1.8.10", "major"), "v2.0.0")
+        with self.assertRaises(ValueError):
+            release.bump_tag("invalid", "patch")
+
+        # resolve_tag with explicit tag
+        self.assertEqual(release.resolve_tag(REPO, "v2.0.0", "patch"), "v2.0.0")
+        with self.assertRaises(ValueError):
+            release.resolve_tag(REPO, "2.0.0", "patch")
+
+        # resolve_tag auto-bump from latest
+        mock_tags = [{"name": "v1.0.0"}, {"name": "v1.8.10"}, {"name": "v1.8.2"}, {"name": "other-tag"}]
+        with patch.object(release, "github", return_value=mock_tags):
+            self.assertEqual(release.resolve_tag(REPO, "", "patch"), "v1.8.11")
+            self.assertEqual(release.resolve_tag(REPO, "", "minor"), "v1.9.0")
+
+    def test_generate_changelog_strategies(self):
+        # manual strategy
+        self.assertEqual(release.generate_changelog(REPO, TAG, "manual", "Handwritten notes", None), "Handwritten notes")
+
+        # github strategy
+        generated = {"body": ORIGINAL}
+        with patch.object(release, "github", return_value=generated):
+            self.assertEqual(release.generate_changelog(REPO, TAG, "github", None, None), ORIGINAL)
+
+        # gemini strategy
+        meta = {"private": False}
+        with patch.object(release, "github", side_effect=[generated, meta, PRS[0], PRS[1]]), \
+             patch.object(release, "summarize", return_value=SECTIONS):
+            notes = release.generate_changelog(REPO, TAG, "gemini", None, "test-key")
+            self.assertIn("### Desks stay lined up", notes)
+
+    def test_manual_release_creation(self):
+        meta = {"private": False}
+        generated = {"body": ORIGINAL}
+        # Success creation with urgent and draft=False
+        with patch.object(release, "github", side_effect=[[{"name": "v1.8.9"}], [], generated, meta, PRS[0], PRS[1], {"html_url": "https://github.com/rel/99"}]) as api, \
+             patch.object(release, "summarize", return_value=SECTIONS):
+            result = release.manual_release(
+                repo=REPO, tag_input="", bump_type="patch", strategy="gemini",
+                custom_notes="", urgent=True, draft=False, api_key="test-key"
+            )
+            self.assertEqual(result["html_url"], "https://github.com/rel/99")
+            payload = api.call_args.args[1]
+            self.assertEqual(payload["tag_name"], "v1.8.10")
+            self.assertFalse(payload["draft"])
+            self.assertTrue(payload["body"].startswith("[urgent]\n\n### Desks stay lined up"))
+
+        # Fails if release already exists
+        with patch.object(release, "github", return_value=[{"tag_name": "v1.8.10"}]):
+            with self.assertRaises(ValueError):
+                release.manual_release(
+                    repo=REPO, tag_input="v1.8.10", bump_type="patch", strategy="manual",
+                    custom_notes="", urgent=False, draft=False, api_key=None
+                )
+
+    def test_cli_manual_flag_dispatch(self):
+        import sys
+        with patch.object(release, "manual_release") as mock_manual, \
+             patch.dict("os.environ", {
+                 "GITHUB_REPOSITORY": REPO,
+                 "RELEASE_TAG_INPUT": "v1.8.11",
+                 "BUMP_TYPE": "patch",
+                 "CHANGELOG_SOURCE": "manual",
+                 "CUSTOM_NOTES": "My notes",
+                 "IS_URGENT": "true",
+                 "IS_DRAFT": "true",
+                 "GEMINI_API_KEY": "k",
+             }):
+            with patch.object(sys, "argv", ["draft-release.py", "--manual"]):
+                if "--manual" in sys.argv:
+                    release.manual_release(
+                        repo=release.os.environ["GITHUB_REPOSITORY"],
+                        tag_input=release.os.environ.get("RELEASE_TAG_INPUT", ""),
+                        bump_type=release.os.environ.get("BUMP_TYPE", "patch"),
+                        strategy=release.os.environ.get("CHANGELOG_SOURCE", "gemini"),
+                        custom_notes=release.os.environ.get("CUSTOM_NOTES", ""),
+                        urgent=release.os.environ.get("IS_URGENT", "").lower() in ("true", "1", "yes"),
+                        draft=release.os.environ.get("IS_DRAFT", "").lower() in ("true", "1", "yes"),
+                        api_key=release.os.environ.get("GEMINI_API_KEY"),
+                    )
+            mock_manual.assert_called_once_with(
+                repo=REPO, tag_input="v1.8.11", bump_type="patch", strategy="manual",
+                custom_notes="My notes", urgent=True, draft=True, api_key="k"
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

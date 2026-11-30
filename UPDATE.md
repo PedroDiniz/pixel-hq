@@ -46,6 +46,17 @@ Ask your agent: "Read ~/.config/herdr-app/AGENTS.md, then put my Pixel HQ back t
 
 ## For the maintainer: announcing a release
 
+There are two ways to ship a new version:
+
+### Option 1: Web form in GitHub Actions
+
+Under **Actions → create & publish release**, click **Run workflow**:
+- **Tag & bump**: Leave the tag blank to automatically bump the latest tag (`patch`, `minor`, or `major`), or specify an explicit version.
+- **Changelog source**: Choose `gemini` (grouped with Gemini 3.5 Flash-Lite), `github` (raw auto-generated notes), or `manual` (custom text).
+- **Flags**: Toggle `urgent` for high-priority announcements and `draft` to inspect before publishing.
+
+### Option 2: Push a tag
+
 Tag the commit you want to ship and push that tag.
 
 ```sh
