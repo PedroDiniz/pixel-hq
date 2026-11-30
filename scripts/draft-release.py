@@ -2,6 +2,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
@@ -37,10 +38,14 @@ contributor credits to the renderer.
 """.strip()
 
 
-def github(endpoint, payload=None):
+def github(endpoint, payload=None, method=None):
     command = ["gh", "api", endpoint]
+    if method is not None:
+        command.extend(["--method", method])
+    elif payload is not None:
+        command.extend(["--method", "POST"])
     if payload is not None:
-        command.extend(["--method", "POST", "--input", "-"])
+        command.extend(["--input", "-"])
     env = {name: value for name, value in os.environ.items() if name != "GEMINI_API_KEY"}
     output = subprocess.run(
         command, input=json.dumps(payload) if payload is not None else None,
@@ -156,5 +161,57 @@ def draft_release(repo, tag, api_key):
     print(f"Draft release created for {tag}: {draft['html_url']}")
 
 
+def needs_formatting(body, repo):
+    text = (body or "").strip()
+    if not text:
+        return True
+    content = re.sub(r"^\[urgent\]\s*", "", text).strip()
+    if "### " in content and "Thanks to @" in content and "## What's Changed" not in content:
+        return False
+    github_url = re.escape(f"https://github.com/{repo}")
+    has_github_prs = bool(re.search(rf"{github_url}/pull/\d+\b", content))
+    return "## What's Changed" in content or has_github_prs
+
+
+def format_published_release(repo, tag, api_key):
+    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
+        raise ValueError("Expected a stable Pixel HQ version tag")
+    releases = f"repos/{repo}/releases"
+    try:
+        rel = github(f"{releases}/tags/{tag}")
+    except (subprocess.SubprocessError, KeyError):
+        print(f"Could not find published release for {tag}.")
+        return
+
+    current_body = rel.get("body", "") or ""
+    if not needs_formatting(current_body, repo):
+        print(f"Release {tag} already has formatted notes or custom notes.")
+        return
+
+    source = current_body
+    clean_source = re.sub(r"^\[urgent\]\s*", "", source).strip()
+    github_url = re.escape(f"https://github.com/{repo}")
+    if not re.search(rf"{github_url}/pull/\d+\b", clean_source):
+        generated = github(f"{releases}/generate-notes", {"tag_name": tag})
+        clean_source = generated.get("body", "")
+
+    metadata = github(f"repos/{repo}") if api_key else {}
+    formatted = release_notes(clean_source, repo, api_key if metadata.get("private") is False else "")
+    if formatted == clean_source and clean_source == re.sub(r"^\[urgent\]\s*", "", current_body).strip():
+        print(f"Release notes for {tag} unchanged.")
+        return
+
+    is_urgent = bool(re.match(r"^\[urgent\](?:\r?\n|\s+|$)", current_body.strip()))
+    if is_urgent and not formatted.startswith("[urgent]"):
+        formatted = f"[urgent]\n\n{formatted}"
+
+    github(f"{releases}/{rel['id']}", {"body": formatted}, method="PATCH")
+    print(f"Updated release notes for {tag}: {rel.get('html_url', '')}")
+
+
 if __name__ == "__main__":
-    draft_release(os.environ["GITHUB_REPOSITORY"], os.environ["RELEASE_TAG"], os.environ.get("GEMINI_API_KEY"))
+    if "--published" in sys.argv:
+        format_published_release(os.environ["GITHUB_REPOSITORY"], os.environ["RELEASE_TAG"], os.environ.get("GEMINI_API_KEY"))
+    else:
+        draft_release(os.environ["GITHUB_REPOSITORY"], os.environ["RELEASE_TAG"], os.environ.get("GEMINI_API_KEY"))
+

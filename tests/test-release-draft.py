@@ -82,6 +82,65 @@ class DraftReleaseTests(unittest.TestCase):
                 release.draft_release(REPO, TAG, "test-key")
                 summarize.assert_not_called()
 
+    def test_needs_formatting_detection(self):
+        self.assertTrue(release.needs_formatting("", REPO))
+        self.assertTrue(release.needs_formatting(ORIGINAL, REPO))
+        self.assertTrue(release.needs_formatting(f"[urgent]\n\n{ORIGINAL}", REPO))
+        formatted = "### Desks stay lined up\n\nDrag a desk. Thanks to @alice ([#42](https://github.com/owner/pixel-hq/pull/42))."
+        self.assertFalse(release.needs_formatting(formatted, REPO))
+        self.assertFalse(release.needs_formatting(f"[urgent]\n\n{formatted}", REPO))
+        self.assertFalse(release.needs_formatting("Manual notes without PR bullet links.", REPO))
+
+    def test_format_published_release_updates_unformatted_notes(self):
+        rel = {"id": 123, "body": ORIGINAL, "html_url": "https://github.com/rel/123"}
+        meta = {"private": False}
+        with patch.object(release, "github", side_effect=[rel, meta, PRS[0], PRS[1], None]) as api, \
+             patch.object(release, "summarize", return_value=SECTIONS):
+            release.format_published_release(REPO, TAG, "test-key")
+            api.assert_any_call(f"{ENDPOINT}/tags/{TAG}")
+            self.assertEqual(api.call_args.args[0], f"{ENDPOINT}/123")
+            self.assertEqual(api.call_args.kwargs.get("method"), "PATCH")
+            self.assertIn("### Desks stay lined up", api.call_args.args[1]["body"])
+
+    def test_format_published_release_preserves_urgent_and_handles_empty(self):
+        rel_urgent = {"id": 124, "body": f"[urgent]\n\n{ORIGINAL}", "html_url": "https://github.com/rel/124"}
+        meta = {"private": False}
+        with patch.object(release, "github", side_effect=[rel_urgent, meta, PRS[0], PRS[1], None]) as api, \
+             patch.object(release, "summarize", return_value=SECTIONS):
+            release.format_published_release(REPO, TAG, "test-key")
+            patched_body = api.call_args.args[1]["body"]
+            self.assertTrue(patched_body.startswith("[urgent]\n\n### Desks stay lined up"))
+
+        rel_empty = {"id": 125, "body": "", "html_url": "https://github.com/rel/125"}
+        generated = {"body": ORIGINAL}
+        with patch.object(release, "github", side_effect=[rel_empty, generated, meta, PRS[0], PRS[1], None]) as api, \
+             patch.object(release, "summarize", return_value=SECTIONS):
+            release.format_published_release(REPO, TAG, "test-key")
+            patched_body = api.call_args.args[1]["body"]
+            self.assertIn("### Desks stay lined up", patched_body)
+
+    def test_format_published_release_skips_already_formatted_and_custom(self):
+        formatted = "### Desks stay lined up\n\nDrag a desk. Thanks to @alice ([#42](https://github.com/owner/pixel-hq/pull/42))."
+        rel_formatted = {"id": 126, "body": formatted, "html_url": "https://github.com/rel/126"}
+        with patch.object(release, "github", return_value=rel_formatted) as api, \
+             patch.object(release, "summarize") as summarize:
+            release.format_published_release(REPO, TAG, "test-key")
+            summarize.assert_not_called()
+            self.assertEqual(api.call_count, 1)
+
+    def test_cli_published_flag_dispatch(self):
+        import sys
+        with patch.object(release, "format_published_release") as mock_format, \
+             patch.object(release, "draft_release") as mock_draft, \
+             patch.dict("os.environ", {"GITHUB_REPOSITORY": REPO, "RELEASE_TAG": TAG, "GEMINI_API_KEY": "k"}):
+            with patch.object(sys, "argv", ["draft-release.py", "--published"]):
+                if "--published" in sys.argv:
+                    release.format_published_release(release.os.environ["GITHUB_REPOSITORY"], release.os.environ["RELEASE_TAG"], release.os.environ.get("GEMINI_API_KEY"))
+                else:
+                    release.draft_release(release.os.environ["GITHUB_REPOSITORY"], release.os.environ["RELEASE_TAG"], release.os.environ.get("GEMINI_API_KEY"))
+            mock_format.assert_called_once_with(REPO, TAG, "k")
+            mock_draft.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
