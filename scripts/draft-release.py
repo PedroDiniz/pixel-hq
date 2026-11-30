@@ -143,18 +143,38 @@ def release_exists(endpoint, tag):
         page += 1
 
 
-def check_tag_ancestor_of_main(tag):
+def resolve_target_commit(target_ref=None):
+    if target_ref:
+        return target_ref
+    env_target = os.environ.get("TARGET_COMMITISH")
+    if env_target:
+        return env_target
+    for ref in ["origin/main", "main", "FETCH_HEAD", "HEAD"]:
+        try:
+            res = subprocess.run(
+                ["git", "rev-parse", f"{ref}^{{commit}}"],
+                capture_output=True, text=True, check=False,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                return res.stdout.strip()
+        except subprocess.SubprocessError:
+            pass
+    return "main"
+
+
+def check_tag_ancestor_of_main(tag, target_commit="main"):
     try:
         ref_check = subprocess.run(
             ["git", "rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}"],
-            capture_output=True, text=True, check=False
+            capture_output=True, text=True, check=False,
         )
         if ref_check.returncode == 0:
             commit = ref_check.stdout.strip()
-            for target in ["main", "origin/main", "FETCH_HEAD", "HEAD"]:
+            targets = [target_commit] if target_commit != "main" else ["origin/main", "main", "FETCH_HEAD", "HEAD"]
+            for target in targets:
                 res = subprocess.run(
                     ["git", "merge-base", "--is-ancestor", commit, target],
-                    capture_output=True, text=True, check=False
+                    capture_output=True, text=True, check=False,
                 )
                 if res.returncode == 0:
                     return
@@ -176,10 +196,17 @@ def bump_tag(latest_tag, bump_type="patch"):
 
 
 def get_latest_tag(repo):
-    tags = github(f"repos/{repo}/tags?per_page=100")
-    if not isinstance(tags, list):
-        raise ValueError(f"Expected tag list from GitHub API, got: {type(tags).__name__}")
-    semver_tags = [t["name"] for t in tags if isinstance(t, dict) and re.fullmatch(r"v\d+\.\d+\.\d+", t.get("name", ""))]
+    page = 1
+    all_tags = []
+    while True:
+        tags = github(f"repos/{repo}/tags?per_page=100&page={page}")
+        if not isinstance(tags, list):
+            raise ValueError(f"Expected tag list from GitHub API, got: {type(tags).__name__}")
+        all_tags.extend(tags)
+        if len(tags) < 100:
+            break
+        page += 1
+    semver_tags = [t["name"] for t in all_tags if isinstance(t, dict) and re.fullmatch(r"v\d+\.\d+\.\d+", t.get("name", ""))]
     if not semver_tags:
         raise ValueError(f"No semantic version tags (vX.Y.Z) found in {repo} to calculate auto-bump.")
     def semver_key(t):
@@ -199,12 +226,12 @@ def resolve_tag(repo, tag_input, bump_type="patch"):
     return bump_tag(latest, bump_type or "patch")
 
 
-def generate_changelog(repo, tag, strategy, custom_notes, api_key):
+def generate_changelog(repo, tag, strategy, custom_notes, api_key, target_commit="main"):
     header = (custom_notes or "").strip()
     if strategy == "manual":
         return header
     releases = f"repos/{repo}/releases"
-    generated = github(f"{releases}/generate-notes", {"tag_name": tag, "target_commitish": "main"})
+    generated = github(f"{releases}/generate-notes", {"tag_name": tag, "target_commitish": target_commit})
     raw_notes = generated.get("body", "")
     if strategy == "github":
         body = raw_notes
@@ -217,25 +244,47 @@ def generate_changelog(repo, tag, strategy, custom_notes, api_key):
     return body
 
 
-def create_release(repo, tag_input, bump_type, strategy, custom_notes, urgent, draft, api_key):
+def create_release(repo, tag_input, bump_type, strategy, custom_notes, urgent, draft, api_key, target_commitish=None):
+    target_commit = resolve_target_commit(target_commitish)
     tag = resolve_tag(repo, tag_input, bump_type)
-    check_tag_ancestor_of_main(tag)
+    check_tag_ancestor_of_main(tag, target_commit)
     releases = f"repos/{repo}/releases"
     if release_exists(releases, tag):
         raise ValueError(f"Release {tag} already exists!")
-    body = generate_changelog(repo, tag, strategy, custom_notes, api_key)
+    body = generate_changelog(repo, tag, strategy, custom_notes, api_key, target_commit)
     if urgent and not body.startswith("[urgent]"):
         body = f"[urgent]\n\n{body}" if body else "[urgent]"
     payload = {
         "tag_name": tag,
-        "target_commitish": "main",
+        "target_commitish": target_commit,
         "name": tag,
         "body": body,
         "draft": bool(draft),
         "prerelease": False,
     }
     result = github(releases, payload)
-    print(f"Successfully created release {tag} (draft={draft}): {result.get('html_url', '')}")
+    release_url = result.get("html_url", "")
+    edit_url = f"https://github.com/{repo}/releases/edit/{tag}"
+    print(f"Successfully created release {tag} (draft={draft}): {release_url}")
+    if draft:
+        print(f"👉 Review and edit notes before publishing: {edit_url}")
+
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary_path:
+        try:
+            with open(summary_path, "a", encoding="utf-8") as f:
+                f.write(f"### 🚀 Pixel HQ Release `{tag}` ({'Draft' if draft else 'Published'})\n\n")
+                f.write(f"- **Tag**: `{tag}`\n")
+                f.write(f"- **Target Commit**: `{target_commit[:7]}`\n")
+                f.write(f"- **Strategy**: `{strategy}`\n")
+                f.write(f"- **Urgent**: {'Yes' if urgent else 'No'}\n\n")
+                if draft:
+                    f.write(f"👉 **[Click here to review, edit notes, and publish release]({edit_url})**\n")
+                else:
+                    f.write(f"🎉 **[View Published Release]({release_url})**\n")
+        except OSError:
+            pass
+
     return result
 
 
@@ -252,4 +301,5 @@ if __name__ == "__main__":
         urgent=os.environ.get("IS_URGENT", "").lower() in ("true", "1", "yes"),
         draft=os.environ.get("IS_DRAFT", "").lower() in ("true", "1", "yes"),
         api_key=os.environ.get("GEMINI_API_KEY"),
+        target_commitish=os.environ.get("TARGET_COMMITISH"),
     )

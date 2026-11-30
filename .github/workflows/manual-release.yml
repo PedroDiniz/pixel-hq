@@ -37,9 +37,9 @@ on:
         default: false
         type: boolean
       draft:
-        description: "Create as draft (uncheck to publish immediately)"
+        description: "Create as draft to review & edit notes before publishing (uncheck to publish immediately)"
         required: true
-        default: false
+        default: true
         type: boolean
 
 permissions:
@@ -66,5 +66,6 @@ jobs:
           CUSTOM_NOTES: ${{ inputs.custom_notes }}
           IS_URGENT: ${{ inputs.urgent }}
           IS_DRAFT: ${{ inputs.draft }}
+          TARGET_COMMITISH: ${{ github.sha }}
         run: |
           python3 scripts/draft-release.py
