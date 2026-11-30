@@ -50,6 +50,12 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
+      - name: Ensure workflow is triggered from main branch
+        run: |
+          if [[ "${{ github.ref }}" != "refs/heads/main" ]]; then
+            echo "::error::Releases can only be published from the main branch (selected ref: ${{ github.ref }})."
+            exit 1
+          fi
       - uses: actions/checkout@v4
         with:
           ref: main
@@ -66,6 +72,5 @@ jobs:
           CUSTOM_NOTES: ${{ inputs.custom_notes }}
           IS_URGENT: ${{ inputs.urgent }}
           IS_DRAFT: ${{ inputs.draft }}
-          TARGET_COMMITISH: ${{ github.sha }}
         run: |
           python3 scripts/draft-release.py

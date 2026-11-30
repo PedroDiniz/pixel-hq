@@ -114,6 +114,39 @@ class ReleaseTests(unittest.TestCase):
             latest = release.get_latest_tag(REPO)
             self.assertEqual(latest, "v1.8.10")
 
+    def test_resolve_target_commit_validates_ancestor_of_main(self):
+        # Commit outside main should raise ValueError
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value = Mock(returncode=1)
+            with self.assertRaises(ValueError):
+                release.resolve_target_commit("bad_commit_sha")
+
+        # Commit on main should succeed
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value = Mock(returncode=0)
+            self.assertEqual(release.resolve_target_commit("good_commit_sha"), "good_commit_sha")
+
+    def test_get_release_edit_url_handles_untagged_and_fallback(self):
+        # Untagged draft release URL from GitHub API
+        untagged_res = {"html_url": f"https://github.com/{REPO}/releases/tag/untagged-abcdef123456"}
+        self.assertEqual(
+            release.get_release_edit_url(REPO, TAG, untagged_res),
+            f"https://github.com/{REPO}/releases/edit/untagged-abcdef123456"
+        )
+
+        # Tagged release URL
+        tagged_res = {"html_url": f"https://github.com/{REPO}/releases/tag/{TAG}"}
+        self.assertEqual(
+            release.get_release_edit_url(REPO, TAG, tagged_res),
+            f"https://github.com/{REPO}/releases/edit/{TAG}"
+        )
+
+        # Fallback when html_url is empty
+        self.assertEqual(
+            release.get_release_edit_url(REPO, TAG, {}),
+            f"https://github.com/{REPO}/releases/edit/{TAG}"
+        )
+
     def test_generate_changelog_strategies(self):
         # manual strategy
         self.assertEqual(release.generate_changelog(REPO, TAG, "manual", "Handwritten notes", None), "Handwritten notes")
@@ -165,7 +198,8 @@ class ReleaseTests(unittest.TestCase):
         mock_sha = "abcdef1234567890abcdef1234567890abcdef12"
 
         # Verify target_commitish is passed to both generate-notes and create release payload
-        with patch.object(release, "check_tag_ancestor_of_main"), \
+        with patch.object(release, "resolve_target_commit", return_value=mock_sha), \
+             patch.object(release, "check_tag_ancestor_of_main"), \
              patch.object(release, "github", side_effect=[[{"name": "v1.8.9"}], [], generated, meta, PRS[0], PRS[1], {"html_url": "https://github.com/rel/99"}]) as api, \
              patch.object(release, "summarize", return_value=SECTIONS):
             result = release.create_release(
@@ -185,7 +219,8 @@ class ReleaseTests(unittest.TestCase):
             self.assertTrue(create_payload["body"].startswith("[urgent]\n\n### Desks stay lined up"))
 
         # Success creation with draft=True and manual notes
-        with patch.object(release, "check_tag_ancestor_of_main"), \
+        with patch.object(release, "resolve_target_commit", return_value=mock_sha), \
+             patch.object(release, "check_tag_ancestor_of_main"), \
              patch.object(release, "github", side_effect=[[], {"html_url": "https://github.com/rel/100"}]) as api:
             result = release.create_release(
                 repo=REPO, tag_input="v1.8.10", bump_type="patch", strategy="manual",
@@ -198,13 +233,18 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(payload["target_commitish"], mock_sha)
             self.assertEqual(payload["body"], "My manual notes")
 
-    def test_create_release_writes_step_summary(self):
+    def test_create_release_writes_step_summary_with_untagged_link(self):
         with tempfile.NamedTemporaryFile("w+", delete=False) as tmp_summary:
             summary_path = tmp_summary.name
 
+        untagged_url = f"https://github.com/{REPO}/releases/tag/untagged-37c8c65239e2"
+        expected_edit_url = f"https://github.com/{REPO}/releases/edit/untagged-37c8c65239e2"
+
         try:
             with patch.dict("os.environ", {"GITHUB_STEP_SUMMARY": summary_path}), \
-                 patch.object(release, "github", side_effect=[[], {"html_url": "https://github.com/rel/101"}]):
+                 patch.object(release, "resolve_target_commit", return_value="1234567890abcdef"), \
+                 patch.object(release, "check_tag_ancestor_of_main"), \
+                 patch.object(release, "github", side_effect=[[], {"html_url": untagged_url}]):
                 release.create_release(
                     repo=REPO, tag_input="v1.8.12", bump_type="patch", strategy="manual",
                     custom_notes="Notes", urgent=False, draft=True, api_key=None,
@@ -213,7 +253,7 @@ class ReleaseTests(unittest.TestCase):
             with open(summary_path, "r", encoding="utf-8") as f:
                 content = f.read()
             self.assertIn("### 🚀 Pixel HQ Release `v1.8.12` (Draft)", content)
-            self.assertIn("👉 **[Click here to review, edit notes, and publish release](https://github.com/owner/pixel-hq/releases/edit/v1.8.12)**", content)
+            self.assertIn(f"👉 **[Click here to review, edit notes, and publish release]({expected_edit_url})**", content)
         finally:
             Path(summary_path).unlink(missing_ok=True)
 

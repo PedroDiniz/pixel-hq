@@ -144,22 +144,40 @@ def release_exists(endpoint, tag):
 
 
 def resolve_target_commit(target_ref=None):
+    sha = None
     if target_ref:
-        return target_ref
-    env_target = os.environ.get("TARGET_COMMITISH")
-    if env_target:
-        return env_target
-    for ref in ["origin/main", "main", "FETCH_HEAD", "HEAD"]:
-        try:
-            res = subprocess.run(
-                ["git", "rev-parse", f"{ref}^{{commit}}"],
-                capture_output=True, text=True, check=False,
-            )
-            if res.returncode == 0 and res.stdout.strip():
-                return res.stdout.strip()
-        except subprocess.SubprocessError:
-            pass
-    return "main"
+        sha = target_ref
+    elif os.environ.get("TARGET_COMMITISH"):
+        sha = os.environ["TARGET_COMMITISH"]
+    else:
+        for ref in ["origin/main", "main", "FETCH_HEAD", "HEAD"]:
+            try:
+                res = subprocess.run(
+                    ["git", "rev-parse", f"{ref}^{{commit}}"],
+                    capture_output=True, text=True, check=False,
+                )
+                if res.returncode == 0 and res.stdout.strip():
+                    sha = res.stdout.strip()
+                    break
+            except subprocess.SubprocessError:
+                pass
+    if not sha:
+        sha = "main"
+
+    if sha != "main":
+        for main_ref in ["origin/main", "main", "FETCH_HEAD", "HEAD"]:
+            try:
+                res = subprocess.run(
+                    ["git", "merge-base", "--is-ancestor", sha, main_ref],
+                    capture_output=True, text=True, check=False,
+                )
+                if res.returncode == 0:
+                    return sha
+            except subprocess.SubprocessError:
+                pass
+        raise ValueError(f"Target commit {sha[:7]} is not on main branch.")
+
+    return sha
 
 
 def check_tag_ancestor_of_main(tag, target_commit="main"):
@@ -244,6 +262,15 @@ def generate_changelog(repo, tag, strategy, custom_notes, api_key, target_commit
     return body
 
 
+def get_release_edit_url(repo, tag, release_result):
+    html_url = (release_result or {}).get("html_url", "")
+    if html_url:
+        if "/releases/tag/" in html_url:
+            return html_url.replace("/releases/tag/", "/releases/edit/")
+        return f"{html_url.rstrip('/')}/edit"
+    return f"https://github.com/{repo}/releases/edit/{tag}"
+
+
 def create_release(repo, tag_input, bump_type, strategy, custom_notes, urgent, draft, api_key, target_commitish=None):
     target_commit = resolve_target_commit(target_commitish)
     tag = resolve_tag(repo, tag_input, bump_type)
@@ -264,7 +291,7 @@ def create_release(repo, tag_input, bump_type, strategy, custom_notes, urgent, d
     }
     result = github(releases, payload)
     release_url = result.get("html_url", "")
-    edit_url = f"https://github.com/{repo}/releases/edit/{tag}"
+    edit_url = get_release_edit_url(repo, tag, result)
     print(f"Successfully created release {tag} (draft={draft}): {release_url}")
     if draft:
         print(f"👉 Review and edit notes before publishing: {edit_url}")
