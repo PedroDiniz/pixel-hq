@@ -239,9 +239,12 @@ def resolve_tag(repo, tag_input, bump_type="patch"):
     if tag:
         if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
             raise ValueError(f"Tag must follow semantic versioning vX.Y.Z, got: {tag}")
+        print(f"Using explicitly requested tag: {tag}")
         return tag
     latest = get_latest_tag(repo)
-    return bump_tag(latest, bump_type or "patch")
+    bumped = bump_tag(latest, bump_type or "patch")
+    print(f"Auto-bumped tag from {latest} -> {bumped} ({bump_type})")
+    return bumped
 
 
 def generate_changelog(repo, tag, strategy, custom_notes, api_key, target_commit="main"):

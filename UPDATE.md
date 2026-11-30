@@ -49,7 +49,7 @@ Ask your agent: "Read ~/.config/herdr-app/AGENTS.md, then put my Pixel HQ back t
 To ship a new version, use the web form under GitHub Actions:
 
 Under **Actions → create & publish release**, click **Run workflow**:
-- **tag**: Leave blank to automatically bump the latest version tag (`patch`, `minor`, or `major`), or specify an explicit version (e.g. `v1.8.11`).
+- **tag**: Leave blank to automatically bump the latest version tag (`patch`, `minor`, or `major`), or specify an explicit version.
 - **bump_type**: Pick `patch`, `minor`, or `major` when `tag` is blank.
 - **changelog_source**:
   - `gemini`: Summarizes pull requests using Gemini 3.5 Flash-Lite into categorized, plain-English release notes with contributor credits and PR links.

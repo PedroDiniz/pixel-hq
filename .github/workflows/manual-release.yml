@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Version tag (e.g. v1.8.11). Leave blank to auto-bump latest tag."
+        description: "Version tag. Leave blank to auto-bump latest tag."
         required: false
         default: ""
         type: string
