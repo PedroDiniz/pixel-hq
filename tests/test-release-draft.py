@@ -90,6 +90,10 @@ class DraftReleaseTests(unittest.TestCase):
         self.assertFalse(release.needs_formatting(formatted, REPO))
         self.assertFalse(release.needs_formatting(f"[urgent]\n\n{formatted}", REPO))
         self.assertFalse(release.needs_formatting("Manual notes without PR bullet links.", REPO))
+        # P2: Manual notes mentioning a PR link should NOT be formatted
+        self.assertFalse(release.needs_formatting("Fixed issue discussed in https://github.com/owner/pixel-hq/pull/42", REPO))
+        # P2: Releases marked with MARKER should NOT be reformatted
+        self.assertFalse(release.needs_formatting(f"## What's Changed\n* raw\n\n{release.MARKER}", REPO))
 
     def test_format_published_release_updates_unformatted_notes(self):
         rel = {"id": 123, "body": ORIGINAL, "html_url": "https://github.com/rel/123"}
@@ -159,21 +163,49 @@ class DraftReleaseTests(unittest.TestCase):
             self.assertEqual(release.resolve_tag(REPO, "", "patch"), "v1.8.11")
             self.assertEqual(release.resolve_tag(REPO, "", "minor"), "v1.9.0")
 
+        # P2: API failure or missing semver tags raises ValueError (does not silently bump v0.0.1)
+        with patch.object(release, "github", return_value=[]):
+            with self.assertRaises(ValueError):
+                release.resolve_tag(REPO, "", "patch")
+
     def test_generate_changelog_strategies(self):
         # manual strategy
         self.assertEqual(release.generate_changelog(REPO, TAG, "manual", "Handwritten notes", None), "Handwritten notes")
 
-        # github strategy
+        # github strategy and custom header
         generated = {"body": ORIGINAL}
         with patch.object(release, "github", return_value=generated):
             self.assertEqual(release.generate_changelog(REPO, TAG, "github", None, None), ORIGINAL)
+            with_header = release.generate_changelog(REPO, TAG, "github", "Notice Header", None)
+            self.assertTrue(with_header.startswith("Notice Header\n\n## What's Changed"))
 
-        # gemini strategy
+        # gemini strategy with custom header
         meta = {"private": False}
         with patch.object(release, "github", side_effect=[generated, meta, PRS[0], PRS[1]]), \
              patch.object(release, "summarize", return_value=SECTIONS):
-            notes = release.generate_changelog(REPO, TAG, "gemini", None, "test-key")
-            self.assertIn("### Desks stay lined up", notes)
+            notes = release.generate_changelog(REPO, TAG, "gemini", "Gemini Header", "test-key")
+            self.assertTrue(notes.startswith("Gemini Header\n\n### Desks stay lined up"))
+
+    def test_check_tag_ancestor_of_main(self):
+        # P1: Reject tag pointing to commit outside main
+        with patch("subprocess.run") as mock_run:
+            mock_run.side_effect = [
+                Mock(returncode=0, stdout="deadbeef\n"),  # git rev-parse (tag exists)
+                Mock(returncode=1),                       # merge-base with main (fails)
+                Mock(returncode=1),                       # merge-base with origin/main (fails)
+                Mock(returncode=1),                       # merge-base with FETCH_HEAD (fails)
+                Mock(returncode=1),                       # merge-base with HEAD (fails)
+            ]
+            with self.assertRaises(ValueError):
+                release.check_tag_ancestor_of_main("v1.8.10")
+
+        # P1: Accept tag that is ancestor of main
+        with patch("subprocess.run") as mock_run:
+            mock_run.side_effect = [
+                Mock(returncode=0, stdout="deadbeef\n"),
+                Mock(returncode=0),                       # merge-base with main succeeds
+            ]
+            release.check_tag_ancestor_of_main("v1.8.10")
 
     def test_manual_release_creation(self):
         meta = {"private": False}

@@ -161,16 +161,48 @@ def draft_release(repo, tag, api_key):
     print(f"Draft release created for {tag}: {draft['html_url']}")
 
 
+MARKER = "<!-- pixel-hq: release-notes -->"
+
+
+def check_tag_ancestor_of_main(tag):
+    try:
+        ref_check = subprocess.run(
+            ["git", "rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}"],
+            capture_output=True, text=True, check=False
+        )
+        if ref_check.returncode == 0:
+            commit = ref_check.stdout.strip()
+            for target in ["main", "origin/main", "FETCH_HEAD", "HEAD"]:
+                res = subprocess.run(
+                    ["git", "merge-base", "--is-ancestor", commit, target],
+                    capture_output=True, text=True, check=False
+                )
+                if res.returncode == 0:
+                    return
+            raise ValueError(f"Tag {tag} already exists and points to commit {commit[:7]} which is not on main branch.")
+    except subprocess.SubprocessError:
+        pass
+
+
+def is_github_notes(text, repo):
+    clean = re.sub(r"^\[urgent\]\s*", "", (text or "").strip()).strip()
+    if clean.startswith("## What's Changed"):
+        return True
+    github_url = re.escape(f"https://github.com/{repo}")
+    bullet_pattern = rf"^\*\s+.+by\s+@[\w-]+\s+in\s+{github_url}/pull/\d+\b"
+    return bool(re.search(bullet_pattern, clean, re.MULTILINE))
+
+
 def needs_formatting(body, repo):
     text = (body or "").strip()
     if not text:
         return True
+    if MARKER in text:
+        return False
     content = re.sub(r"^\[urgent\]\s*", "", text).strip()
     if "### " in content and "Thanks to @" in content and "## What's Changed" not in content:
         return False
-    github_url = re.escape(f"https://github.com/{repo}")
-    has_github_prs = bool(re.search(rf"{github_url}/pull/\d+\b", content))
-    return "## What's Changed" in content or has_github_prs
+    return is_github_notes(content, repo)
 
 
 def format_published_release(repo, tag, api_key):
@@ -201,6 +233,9 @@ def format_published_release(repo, tag, api_key):
         print(f"Release notes for {tag} unchanged.")
         return
 
+    if MARKER not in formatted:
+        formatted = f"{formatted}\n\n{MARKER}"
+
     is_urgent = bool(re.match(r"^\[urgent\](?:\r?\n|\s+|$)", current_body.strip()))
     if is_urgent and not formatted.startswith("[urgent]"):
         formatted = f"[urgent]\n\n{formatted}"
@@ -222,18 +257,17 @@ def bump_tag(latest_tag, bump_type="patch"):
 
 
 def get_latest_tag(repo):
-    try:
-        tags = github(f"repos/{repo}/tags?per_page=100")
-        semver_tags = [t["name"] for t in tags if re.fullmatch(r"v\d+\.\d+\.\d+", t.get("name", ""))]
-        if semver_tags:
-            def semver_key(t):
-                m = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", t)
-                return tuple(map(int, m.groups())) if m else (0, 0, 0)
-            semver_tags.sort(key=semver_key)
-            return semver_tags[-1]
-    except Exception:
-        pass
-    return "v0.0.0"
+    tags = github(f"repos/{repo}/tags?per_page=100")
+    if not isinstance(tags, list):
+        raise ValueError(f"Expected tag list from GitHub API, got: {type(tags).__name__}")
+    semver_tags = [t["name"] for t in tags if isinstance(t, dict) and re.fullmatch(r"v\d+\.\d+\.\d+", t.get("name", ""))]
+    if not semver_tags:
+        raise ValueError(f"No semantic version tags (vX.Y.Z) found in {repo} to calculate auto-bump.")
+    def semver_key(t):
+        m = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", t)
+        return tuple(map(int, m.groups())) if m else (0, 0, 0)
+    semver_tags.sort(key=semver_key)
+    return semver_tags[-1]
 
 
 def resolve_tag(repo, tag_input, bump_type="patch"):
@@ -247,24 +281,32 @@ def resolve_tag(repo, tag_input, bump_type="patch"):
 
 
 def generate_changelog(repo, tag, strategy, custom_notes, api_key):
+    header = (custom_notes or "").strip()
     if strategy == "manual":
-        return (custom_notes or "").strip()
+        return header
     releases = f"repos/{repo}/releases"
     generated = github(f"{releases}/generate-notes", {"tag_name": tag})
     raw_notes = generated.get("body", "")
     if strategy == "github":
-        return raw_notes
-    metadata = github(f"repos/{repo}") if api_key else {}
-    key = api_key if metadata.get("private") is False else ""
-    return release_notes(raw_notes, repo, key)
+        body = raw_notes
+    else:
+        metadata = github(f"repos/{repo}") if api_key else {}
+        key = api_key if metadata.get("private") is False else ""
+        body = release_notes(raw_notes, repo, key)
+    if header:
+        return f"{header}\n\n{body}"
+    return body
 
 
 def manual_release(repo, tag_input, bump_type, strategy, custom_notes, urgent, draft, api_key):
     tag = resolve_tag(repo, tag_input, bump_type)
+    check_tag_ancestor_of_main(tag)
     releases = f"repos/{repo}/releases"
     if release_exists(releases, tag):
         raise ValueError(f"Release {tag} already exists!")
     body = generate_changelog(repo, tag, strategy, custom_notes, api_key)
+    if MARKER not in body:
+        body = f"{body}\n\n{MARKER}" if body else MARKER
     if urgent and not body.startswith("[urgent]"):
         body = f"[urgent]\n\n{body}" if body else "[urgent]"
     payload = {
@@ -296,4 +338,3 @@ if __name__ == "__main__":
         format_published_release(os.environ["GITHUB_REPOSITORY"], os.environ["RELEASE_TAG"], os.environ.get("GEMINI_API_KEY"))
     else:
         draft_release(os.environ["GITHUB_REPOSITORY"], os.environ["RELEASE_TAG"], os.environ.get("GEMINI_API_KEY"))
-
