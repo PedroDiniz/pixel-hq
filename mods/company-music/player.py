@@ -38,7 +38,7 @@ def run_cmd(*args, **kwargs):
 def popen_cmd(*args, **kwargs):
     return subprocess.Popen(*args, **get_subprocess_kwargs(**kwargs))
 
-CACHE_DIR = os.environ.get("PIXEL_HQ_CACHE_DIR") or ("/mnt/c/Users/ADMIN/.cache/pixel-hq/music" if (sys.platform != "win32" and os.path.isdir("/mnt/c/Users/ADMIN")) else os.path.expanduser("~/.cache/pixel-hq/music"))
+CACHE_DIR = os.environ.get("PIXEL_HQ_CACHE_DIR") or os.path.expanduser("~/.cache/pixel-hq/music")
 STATE_FILE = os.path.join(CACHE_DIR, "state.json")
 QUEUE_FILE = os.path.join(CACHE_DIR, "queue.json")
 PREFETCH_PID_FILE = os.path.join(CACHE_DIR, "prefetch.pid")
