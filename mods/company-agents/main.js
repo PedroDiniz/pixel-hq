@@ -321,6 +321,12 @@ export default class Agents extends View {
         this.installedRelease = await readInstalledRelease();
         cx.notify();
       });
+      // Opened by the status bar's update pill. Writing main.js reloads this module and
+      // re-runs init, so pick up an interrupted install instead of starting over.
+      if (props()?.update) cx.spawn(async (cx) => {
+        if (shared("pixel-hq.updating")) await restorePixelHqUpdate(cx);
+        else if (shared("pixel-hq.new-version")) await executePixelHqUpdate(cx);
+      });
       return;
     }
     if (props()?.needsYou || props()?.workload || props()?.today) return;
